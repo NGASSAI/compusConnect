@@ -6,8 +6,7 @@
 // =============================================================================
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../utils/AppError.js';
-import type { UpdateMyProfileInput } from './users.schemas.js';
-
+import type { SetMySubjectsInput, UpdateMyProfileInput } from './users.schemas.js';
 // --- Profil complet de l'utilisateur connecté ("moi") --------------------------
 
 /**
@@ -111,4 +110,166 @@ export async function updateMyProfile(userId: string, input: UpdateMyProfileInpu
   });
 
   return getMyProfile(userId);
+}
+
+// --- Matières de l'étudiant ------------------------------------------------------
+
+/**
+ * Clé de comparaison d'une matière : minuscules, sans accents, espaces normalisés.
+ * "Algèbre", "algebre " et "ALGEBRE" donnent la même clé "algebre".
+ */
+export function toSubjectKey(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '') // retire les accents (marques combinantes)
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Regroupe une liste de noms par clé : un doublon est ignoré, le premier nom gagne. */
+function groupByKey(names: string[]): Map<string, string> {
+  const grouped = new Map<string, string>();
+  for (const raw of names) {
+    const display = raw.replace(/\s+/g, ' ').trim();
+    const key = toSubjectKey(display);
+    if (!grouped.has(key)) grouped.set(key, display);
+  }
+  return grouped;
+}
+
+/**
+ * Remplace TOUTES les matières de l'étudiant (maîtrisées et recherchées).
+ * Les matières déjà connues dans l'établissement sont réutilisées, les autres sont créées.
+ */
+export async function setMySubjects(userId: string, input: SetMySubjectsInput) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { institutionId: true },
+  });
+  if (!user) throw AppError.notFound('Profil introuvable', 'USER_NOT_FOUND');
+
+  const strong = groupByKey(input.strong);
+  const seeking = groupByKey(input.seeking);
+
+  // Une matière ne peut pas être à la fois maîtrisée et recherchée
+  for (const key of strong.keys()) {
+    if (seeking.has(key)) {
+      throw AppError.badRequest(
+        'Une matière ne peut pas être à la fois maîtrisée et recherchée',
+        'SUBJECT_IN_BOTH_LISTS',
+      );
+    }
+  }
+
+  const all = new Map([...strong, ...seeking]);
+
+  // 1. Crée les matières manquantes. skipDuplicates ignore les conflits d'unicité :
+  //    deux étudiants qui ajoutent la même matière en même temps ne créent qu'une ligne.
+  if (all.size > 0) {
+    await prisma.subject.createMany({
+      data: [...all].map(([nameKey, name]) => ({
+        institutionId: user.institutionId,
+        name,
+        nameKey,
+      })),
+      skipDuplicates: true,
+    });
+  }
+
+  // 2. Relit les identifiants (matières existantes et tout juste créées)
+  const rows =
+    all.size > 0
+      ? await prisma.subject.findMany({
+          where: { institutionId: user.institutionId, nameKey: { in: [...all.keys()] } },
+          select: { id: true, nameKey: true },
+        })
+      : [];
+  const idByKey = new Map(rows.map((row) => [row.nameKey, row.id]));
+
+  const toLinks = (keys: Iterable<string>, kind: 'STRONG' | 'SEEKING') =>
+    [...keys].map((key) => {
+      const subjectId = idByKey.get(key);
+      if (!subjectId) throw new Error('Matière introuvable après sa création');
+      return { userId, subjectId, kind };
+    });
+
+  const links = [...toLinks(strong.keys(), 'STRONG'), ...toLinks(seeking.keys(), 'SEEKING')];
+
+  // 3. Remplacement atomique : anciens liens supprimés et nouveaux créés, ou rien
+  await prisma.$transaction([
+    prisma.userSubject.deleteMany({ where: { userId } }),
+    prisma.userSubject.createMany({ data: links }),
+  ]);
+
+  return getMyProfile(userId);
+}
+
+
+// --- Profil public d'un autre étudiant -------------------------------------------
+
+/**
+ * Champs visibles par les autres étudiants. Volontairement SANS e-mail, rôle,
+ * statut ni identifiant d'établissement.
+ */
+const publicProfileSelect = {
+  id: true,
+  firstName: true,
+  lastName: true,
+  avatarUrl: true,
+  bio: true,
+  level: true,
+  isMentor: true,
+  createdAt: true,
+  filiere: { select: { id: true, name: true, code: true } },
+  subjects: {
+    select: { kind: true, subject: { select: { id: true, name: true } } },
+    orderBy: { subject: { name: 'asc' } },
+  },
+  _count: { select: { followers: true, following: true } },
+} as const;
+
+/**
+ * Profil d'un étudiant vu par un autre étudiant connecté.
+ * - même établissement uniquement (isolation multi-tenant)
+ * - comptes ACTIFS de rôle STUDENT uniquement : les comptes en attente, suspendus,
+ *   bannis et les administrateurs répondent "introuvable", comme un identifiant inexistant
+ * @param viewer identité de l'étudiant connecté (issue du jeton vérifié)
+ */
+export async function getUserProfile(
+  viewer: { userId: string; institutionId: string },
+  targetId: string,
+) {
+  const row = await prisma.user.findFirst({
+    where: {
+      id: targetId,
+      institutionId: viewer.institutionId,
+      status: 'ACTIVE',
+      role: 'STUDENT',
+    },
+    select: publicProfileSelect,
+  });
+  if (!row) throw AppError.notFound('Étudiant introuvable', 'USER_NOT_FOUND');
+
+  const isMe = row.id === viewer.userId;
+
+  // Est-ce que je suis déjà cet étudiant ? (inutile pour mon propre profil)
+  const follow = isMe
+    ? null
+    : await prisma.follow.findUnique({
+        where: { followerId_followingId: { followerId: viewer.userId, followingId: row.id } },
+        select: { followerId: true },
+      });
+
+  const { subjects, _count, ...rest } = row;
+
+  return {
+    ...rest,
+    strongSubjects: subjects.filter((s) => s.kind === 'STRONG').map((s) => s.subject),
+    seekingSubjects: subjects.filter((s) => s.kind === 'SEEKING').map((s) => s.subject),
+    followersCount: _count.followers,
+    followingCount: _count.following,
+    isMe,
+    isFollowing: follow !== null,
+  };
 }

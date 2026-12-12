@@ -99,3 +99,35 @@ export const otpLimiter = createLimiter(
   { windowMs: ONE_HOUR, limit: 5, keyGenerator: ipAndEmailOf },
   'Trop de demandes de code pour cette adresse, réessayez dans une heure',
 );
+
+
+// --- Écritures authentifiées ---------------------------------------------------------
+
+/**
+ * Écritures du profil (modification, matières) : comptées par UTILISATEUR connecté
+ * (et non par IP, partagée sur le campus). À placer APRÈS "authenticate".
+ * Empêche en particulier de remplir la table des matières en boucle.
+ */
+export const profileWriteLimiter = createLimiter(
+  {
+    windowMs: FIFTEEN_MINUTES,
+    limit: 30,
+    keyGenerator: (req) => req.user?.userId ?? ipOf(req),
+  },
+  'Trop de modifications de profil, réessayez dans quelques minutes',
+);
+
+
+/**
+ * Abonnements (suivre / ne plus suivre) : comptés par UTILISATEUR connecté.
+ * Empêche de répéter suivre / ne plus suivre en boucle pour spammer de
+ * notifications « nouvel abonné ». À placer APRÈS "authenticate".
+ */
+export const followLimiter = createLimiter(
+  {
+    windowMs: FIFTEEN_MINUTES,
+    limit: 60,
+    keyGenerator: (req) => req.user?.userId ?? ipOf(req),
+  },
+  'Trop d\'abonnements en peu de temps, réessayez dans quelques minutes',
+);

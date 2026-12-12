@@ -7,7 +7,10 @@ Document destiné au développeur frontend. Il est complété au fil de la const
 | Module | Statut |
 |---|---|
 | Auth (inscription, connexion, sessions, mot de passe oublié) | Terminé |
-| Users (profil, annuaire, abonnements) | À venir |
+| Filières (liste publique) | Terminé |
+| Users : profil, modification, matières, profil d'un étudiant | Terminé |
+| Abonnements (suivre, abonnés, abonnements) | Terminé |
+| Annuaire et recherche multicritères | À venir |
 | Posts, commentaires, likes, signalements | À venir |
 | Groupes d'étude | À venir |
 | Chat temps réel (Socket.io) et notifications | À venir |

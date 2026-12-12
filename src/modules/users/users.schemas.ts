@@ -58,3 +58,21 @@ export const setMySubjectsSchema = z.strictObject({
 
 export type UpdateMyProfileInput = z.infer<typeof updateMyProfileSchema>;
 export type SetMySubjectsInput = z.infer<typeof setMySubjectsSchema>;
+
+
+// --- Paramètre d'URL ---------------------------------------------------------------
+
+/**
+ * Identifiant dans l'URL (GET /api/users/:id). Les identifiants de l'application
+ * sont des cuid : lettres, chiffres, tiret et tiret bas uniquement.
+ */
+export const userIdParamsSchema = z.strictObject({
+  id: z
+    .string()
+    .trim()
+    .min(1)
+    .max(50)
+    .regex(/^[A-Za-z0-9_-]+$/, 'Identifiant invalide'),
+});
+
+export type UserIdParams = z.infer<typeof userIdParamsSchema>;
