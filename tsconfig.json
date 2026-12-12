@@ -1,0 +1,34 @@
+{
+  "compilerOptions": {
+    // --- Environnement : Node.js en ESM ---
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "target": "es2022",
+    "lib": ["es2022"],
+    "types": ["node"],
+
+    // --- Structure : src/ compilé vers dist/ (dist/server.js) ---
+    "rootDir": "src",
+    "outDir": "dist",
+
+    // --- Rigueur du typage ---
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "forceConsistentCasingInFileNames": true,
+
+    // --- Compatibilité ESM / outils ---
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+
+    // --- Sorties ---
+    "sourceMap": true,
+    "noEmitOnError": true
+  },
+  "include": ["src/**/*"],
+  "exclude": ["node_modules", "dist"]
+}

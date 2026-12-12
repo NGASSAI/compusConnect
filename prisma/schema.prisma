@@ -1,0 +1,568 @@
+// =============================================================================
+// CampusConnect : schéma de données (MVP v1.0, prêt pour le multi-tenant)
+// Prisma 7 : l'URL de connexion est dans prisma.config.ts, pas ici.
+// Convention : tables en snake_case via @@map, champs en camelCase dans le code.
+// Isolation multi-tenant : chaque entité racine porte un institutionId.
+// =============================================================================
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ----------------------------------------------------------------------------
+// ENUMS
+// ----------------------------------------------------------------------------
+
+enum Role {
+  STUDENT
+  ADMIN
+}
+
+enum UserStatus {
+  PENDING   // e-mail non vérifié
+  ACTIVE
+  SUSPENDED // suspension temporaire (voir suspendedUntil)
+  BANNED    // bannissement définitif
+}
+
+enum Level {
+  L1
+  L2
+  L3
+  M1
+  M2
+}
+
+enum SubjectKind {
+  STRONG  // matière maîtrisée (l'étudiant peut aider)
+  SEEKING // matière où l'étudiant cherche de l'aide
+}
+
+enum OtpPurpose {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
+enum PostCategory {
+  COURSE_QUESTION // Question de cours
+  GROUP_SEARCH    // Recherche de groupe
+  RESOURCE        // Ressource
+  STUDENT_LIFE    // Vie étudiante
+}
+
+enum GroupVisibility {
+  PUBLIC
+  INVITE_ONLY
+}
+
+enum GroupRole {
+  GROUP_ADMIN
+  MEMBER
+}
+
+enum GroupMemberStatus {
+  ACTIVE
+  INVITED // invitation envoyée, en attente d'acceptation
+  PENDING // demande d'adhésion (groupe sur invitation)
+}
+
+enum ConversationType {
+  DIRECT
+  GROUP
+}
+
+enum NotificationType {
+  NEW_MESSAGE
+  POST_LIKE
+  POST_COMMENT
+  COMMENT_REPLY
+  NEW_FOLLOWER
+  GROUP_INVITATION
+  GROUP_JOIN_REQUEST
+  SUGGESTION_STATUS
+  ACCOUNT_MODERATION
+}
+
+enum ReportTargetType {
+  POST
+  COMMENT
+}
+
+enum ReportStatus {
+  OPEN
+  RESOLVED  // contenu supprimé ou sanction appliquée
+  DISMISSED // signalement rejeté
+}
+
+enum SuggestionStatus {
+  UNDER_REVIEW // En étude
+  PLANNED      // Planifié
+  IN_PROGRESS  // En cours
+  DONE         // Réalisé
+  REJECTED     // Refusé
+}
+
+// ----------------------------------------------------------------------------
+// MULTI-TENANT : ÉTABLISSEMENT ET RÉFÉRENTIELS
+// ----------------------------------------------------------------------------
+
+model Institution {
+  id          String   @id @default(cuid())
+  name        String
+  code        String   @unique // ex. "ECES"
+  domain      String? // domaine e-mail institutionnel
+  themeConfig Json?    @map("theme_config") // personnalisation visuelle future
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  filieres      Filiere[]
+  subjects      Subject[]
+  users         User[]
+  posts         Post[]
+  studyGroups   StudyGroup[]
+  conversations Conversation[]
+  suggestions   Suggestion[]
+  reports       Report[]
+
+  @@map("institutions")
+}
+
+model Filiere {
+  id            String   @id @default(cuid())
+  institutionId String   @map("institution_id")
+  name          String
+  code          String
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  institution Institution  @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  users       User[]
+  studyGroups StudyGroup[]
+
+  @@unique([institutionId, code])
+  @@unique([institutionId, name])
+  @@map("filieres")
+}
+
+// Référentiel des matières/compétences (normalisé pour une recherche fiable)
+model Subject {
+  id            String   @id @default(cuid())
+  institutionId String   @map("institution_id")
+  name          String // nom affiché, tel que saisi la première fois
+  nameKey       String   @map("name_key") // clé de comparaison : minuscules, sans accents, espaces normalisés
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  institution  Institution   @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  userSubjects UserSubject[]
+
+  // L'unicité porte sur la clé normalisée : "Algèbre" et "algebre" sont la même matière
+  @@unique([institutionId, nameKey])
+  @@map("subjects")
+}
+
+// ----------------------------------------------------------------------------
+// UTILISATEURS ET AUTHENTIFICATION
+// ----------------------------------------------------------------------------
+
+model User {
+  id              String     @id @default(cuid())
+  institutionId   String     @map("institution_id")
+  email           String     @unique // normalisé en minuscules côté service
+  passwordHash    String     @map("password_hash") // Argon2id
+  firstName       String     @map("first_name")
+  lastName        String     @map("last_name")
+  avatarUrl       String?    @map("avatar_url")
+  bio             String?
+  filiereId       String     @map("filiere_id")
+  level           Level
+  isMentor        Boolean    @default(false) @map("is_mentor")
+  role            Role       @default(STUDENT)
+  status          UserStatus @default(PENDING)
+  emailVerifiedAt DateTime?  @map("email_verified_at")
+  suspendedUntil  DateTime?  @map("suspended_until")
+  moderationNote  String?    @map("moderation_note")
+  lastSeenAt      DateTime?  @map("last_seen_at")
+  createdAt       DateTime   @default(now()) @map("created_at")
+  updatedAt       DateTime   @updatedAt @map("updated_at")
+
+  institution Institution @relation(fields: [institutionId], references: [id])
+  filiere     Filiere     @relation(fields: [filiereId], references: [id])
+
+  subjects           UserSubject[]
+  refreshTokens      RefreshToken[]
+  otpCodes           OtpCode[]
+  following          Follow[]                  @relation("Follower")
+  followers          Follow[]                  @relation("Following")
+  posts              Post[]
+  comments           Comment[]
+  likes              Like[]
+  reportsFiled       Report[]                  @relation("ReportReporter")
+  reportsHandled     Report[]                  @relation("ReportHandler")
+  groupsCreated      StudyGroup[]
+  groupMemberships   GroupMember[]
+  conversations      ConversationParticipant[]
+  messages           Message[]
+  notifications      Notification[]            @relation("NotificationRecipient")
+  notificationsActed Notification[]            @relation("NotificationActor")
+  pushSubscriptions  PushSubscription[]
+  suggestions        Suggestion[]
+  suggestionVotes    SuggestionVote[]
+
+  // Index pour l'annuaire multicritères (filière + niveau + statut)
+  @@index([institutionId, filiereId, level, status])
+  @@index([institutionId, status])
+  @@index([lastName, firstName])
+  @@map("users")
+}
+
+// Compétences d'un étudiant : matières fortes ET matières recherchées
+model UserSubject {
+  userId    String      @map("user_id")
+  subjectId String      @map("subject_id")
+  kind      SubjectKind
+  createdAt DateTime    @default(now()) @map("created_at")
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subject Subject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  @@id([userId, subjectId, kind])
+  @@index([subjectId, kind])
+  @@map("user_subjects")
+}
+
+// Refresh tokens : stockés HASHÉS, avec rotation et détection de réutilisation
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  tokenHash String    @unique @map("token_hash") // SHA-256 du token
+  familyId  String    @map("family_id") // regroupe une chaîne de rotation
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  userAgent String?   @map("user_agent")
+  ipAddress String?   @map("ip_address")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+// Codes OTP (vérification e-mail, réinitialisation du mot de passe) : stockés hashés
+model OtpCode {
+  id        String     @id @default(cuid())
+  userId    String     @map("user_id")
+  purpose   OtpPurpose
+  codeHash  String     @map("code_hash")
+  expiresAt DateTime   @map("expires_at")
+  attempts  Int        @default(0) // limite les tentatives de brute force
+  usedAt    DateTime?  @map("used_at")
+  createdAt DateTime   @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@index([expiresAt])
+  @@map("otp_codes")
+}
+
+// ----------------------------------------------------------------------------
+// RÉSEAU SOCIAL
+// ----------------------------------------------------------------------------
+
+model Follow {
+  followerId  String   @map("follower_id")
+  followingId String   @map("following_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  follower  User @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
+  following User @relation("Following", fields: [followingId], references: [id], onDelete: Cascade)
+
+  @@id([followerId, followingId]) // clé primaire composite
+  @@index([followingId])
+  @@map("follows")
+}
+
+model Post {
+  id            String       @id @default(cuid())
+  institutionId String       @map("institution_id")
+  authorId      String       @map("author_id")
+  category      PostCategory
+  content       String
+  linkUrl       String?      @map("link_url")
+  // Compteurs dénormalisés : évitent des COUNT coûteux dans le fil d'actualité
+  likesCount    Int          @default(0) @map("likes_count")
+  commentsCount Int          @default(0) @map("comments_count")
+  deletedAt     DateTime?    @map("deleted_at") // suppression logique (modération)
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
+
+  institution Institution      @relation(fields: [institutionId], references: [id])
+  author      User             @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  attachments PostAttachment[]
+  comments    Comment[]
+  likes       Like[]
+
+  @@index([institutionId, createdAt(sort: Desc)])
+  @@index([authorId, createdAt(sort: Desc)])
+  @@index([institutionId, category, createdAt(sort: Desc)])
+  @@map("posts")
+}
+
+// Pièces jointes multiples (images, PDF)
+model PostAttachment {
+  id        String   @id @default(cuid())
+  postId    String   @map("post_id")
+  url       String
+  publicId  String?  @map("public_id") // identifiant Cloudinary (pour suppression)
+  mimeType  String   @map("mime_type")
+  sizeBytes Int      @map("size_bytes")
+  fileName  String?  @map("file_name")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@index([postId])
+  @@map("post_attachments")
+}
+
+// Commentaires imbriqués via parentId (auto-relation)
+model Comment {
+  id        String    @id @default(cuid())
+  postId    String    @map("post_id")
+  authorId  String    @map("author_id")
+  parentId  String?   @map("parent_id")
+  content   String
+  deletedAt DateTime? @map("deleted_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  post    Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  author  User      @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  parent  Comment?  @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies Comment[] @relation("CommentReplies")
+
+  @@index([postId, createdAt])
+  @@index([parentId])
+  @@map("comments")
+}
+
+model Like {
+  userId    String   @map("user_id")
+  postId    String   @map("post_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@id([userId, postId]) // unicité (user_id, post_id) exigée par le cahier des charges
+  @@index([postId])
+  @@map("likes")
+}
+
+// Signalements de contenu
+model Report {
+  id            String           @id @default(cuid())
+  institutionId String           @map("institution_id")
+  reporterId    String           @map("reporter_id")
+  targetType    ReportTargetType @map("target_type")
+  targetId      String           @map("target_id") // id du Post ou du Comment
+  reason        String
+  status        ReportStatus     @default(OPEN)
+  handledById   String?          @map("handled_by_id")
+  handledAt     DateTime?        @map("handled_at")
+  resolution    String?
+  createdAt     DateTime         @default(now()) @map("created_at")
+
+  institution Institution @relation(fields: [institutionId], references: [id])
+  reporter    User        @relation("ReportReporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  handledBy   User?       @relation("ReportHandler", fields: [handledById], references: [id])
+
+  // Un étudiant ne peut signaler qu'une seule fois la même cible
+  @@unique([reporterId, targetType, targetId])
+  @@index([institutionId, status, createdAt])
+  @@map("reports")
+}
+
+// ----------------------------------------------------------------------------
+// GROUPES D'ÉTUDE
+// ----------------------------------------------------------------------------
+
+model StudyGroup {
+  id            String          @id @default(cuid())
+  institutionId String          @map("institution_id")
+  creatorId     String          @map("creator_id")
+  filiereId     String          @map("filiere_id")
+  targetLevel   Level           @map("target_level")
+  title         String
+  description   String // objectif pédagogique
+  rules         String? // consignes de révision partagées
+  visibility    GroupVisibility @default(PUBLIC)
+  maxMembers    Int?            @map("max_members")
+  isArchived    Boolean         @default(false) @map("is_archived")
+  createdAt     DateTime        @default(now()) @map("created_at")
+  updatedAt     DateTime        @updatedAt @map("updated_at")
+
+  institution  Institution   @relation(fields: [institutionId], references: [id])
+  creator      User          @relation(fields: [creatorId], references: [id])
+  filiere      Filiere       @relation(fields: [filiereId], references: [id])
+  members      GroupMember[]
+  conversation Conversation? // salon de discussion dédié (relation 1-1)
+
+  @@index([institutionId, filiereId, targetLevel])
+  @@index([institutionId, visibility, createdAt(sort: Desc)])
+  @@map("study_groups")
+}
+
+model GroupMember {
+  groupId  String            @map("group_id")
+  userId   String            @map("user_id")
+  role     GroupRole         @default(MEMBER)
+  status   GroupMemberStatus @default(ACTIVE)
+  joinedAt DateTime          @default(now()) @map("joined_at")
+
+  group StudyGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user  User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, userId])
+  @@index([userId, status])
+  @@map("group_members")
+}
+
+// ----------------------------------------------------------------------------
+// MESSAGERIE (PRIVÉE + SALONS DE GROUPE)
+// ----------------------------------------------------------------------------
+
+model Conversation {
+  id            String           @id @default(cuid())
+  institutionId String           @map("institution_id")
+  type          ConversationType
+  // Pour DIRECT : "<idMin>:<idMax>" garantit une seule conversation par paire
+  directKey     String?          @unique @map("direct_key")
+  // Pour GROUP : lien 1-1 avec le groupe d'étude
+  studyGroupId  String?          @unique @map("study_group_id")
+  lastMessageAt DateTime?        @map("last_message_at")
+  createdAt     DateTime         @default(now()) @map("created_at")
+
+  institution  Institution               @relation(fields: [institutionId], references: [id])
+  studyGroup   StudyGroup?               @relation(fields: [studyGroupId], references: [id], onDelete: Cascade)
+  participants ConversationParticipant[]
+  messages     Message[]
+
+  @@index([institutionId, lastMessageAt(sort: Desc)])
+  @@map("conversations")
+}
+
+model ConversationParticipant {
+  conversationId String    @map("conversation_id")
+  userId         String    @map("user_id")
+  // Statut de lecture : tout message antérieur à lastReadAt est considéré comme lu
+  lastReadAt     DateTime? @map("last_read_at")
+  isMuted        Boolean   @default(false) @map("is_muted")
+  joinedAt       DateTime  @default(now()) @map("joined_at")
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, userId])
+  @@index([userId])
+  @@map("conversation_participants")
+}
+
+model Message {
+  id             String    @id @default(cuid())
+  conversationId String    @map("conversation_id")
+  senderId       String    @map("sender_id")
+  content        String
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  // Pagination par curseur : messages récents d'une conversation
+  @@index([conversationId, createdAt(sort: Desc)])
+  @@map("messages")
+}
+
+// ----------------------------------------------------------------------------
+// NOTIFICATIONS
+// ----------------------------------------------------------------------------
+
+model Notification {
+  id          String           @id @default(cuid())
+  recipientId String           @map("recipient_id")
+  actorId     String?          @map("actor_id") // qui a déclenché l'événement
+  type        NotificationType
+  // Contexte libre (postId, groupId, conversationId...) pour le deep-linking du front
+  data        Json?
+  readAt      DateTime?        @map("read_at")
+  createdAt   DateTime         @default(now()) @map("created_at")
+
+  recipient User  @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  actor     User? @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([recipientId, readAt, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+// Abonnements Web Push (un utilisateur peut avoir plusieurs appareils)
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?  @map("user_agent")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("push_subscriptions")
+}
+
+// ----------------------------------------------------------------------------
+// BOÎTE À SUGGESTIONS
+// ----------------------------------------------------------------------------
+
+model Suggestion {
+  id            String           @id @default(cuid())
+  institutionId String           @map("institution_id")
+  authorId      String           @map("author_id")
+  title         String
+  description   String
+  category      String
+  status        SuggestionStatus @default(UNDER_REVIEW)
+  adminResponse String?          @map("admin_response")
+  votesCount    Int              @default(0) @map("votes_count") // dénormalisé
+  createdAt     DateTime         @default(now()) @map("created_at")
+  updatedAt     DateTime         @updatedAt @map("updated_at")
+
+  institution Institution      @relation(fields: [institutionId], references: [id])
+  author      User             @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  votes       SuggestionVote[]
+
+  @@index([institutionId, status, votesCount(sort: Desc)])
+  @@map("suggestions")
+}
+
+model SuggestionVote {
+  userId       String   @map("user_id")
+  suggestionId String   @map("suggestion_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  suggestion Suggestion @relation(fields: [suggestionId], references: [id], onDelete: Cascade)
+
+  @@id([userId, suggestionId]) // un seul vote par utilisateur et par suggestion
+  @@index([suggestionId])
+  @@map("suggestion_votes")
+}
