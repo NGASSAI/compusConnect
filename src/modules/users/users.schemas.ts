@@ -5,6 +5,7 @@
 // =============================================================================
 import { z } from 'zod';
 import { levelSchema, nameSchema } from '../auth/auth.schemas.js';
+import { paginationQuerySchema } from '../../utils/pagination.js';
 
 // --- Modification du profil (PATCH /api/users/me) ------------------------------
 
@@ -76,3 +77,44 @@ export const userIdParamsSchema = z.strictObject({
 });
 
 export type UserIdParams = z.infer<typeof userIdParamsSchema>;
+
+
+// --- Annuaire : recherche multicritères (GET /api/users) -----------------------------
+
+/** Texte de recherche : lettres, chiffres, espaces, apostrophes, points, tirets. Pas de caractères joker. */
+const searchTextSchema = z
+  .string()
+  .trim()
+  .min(2, 'Saisissez au moins 2 caractères')
+  .max(60, 'Recherche trop longue')
+  .regex(/^[\p{L}\p{N}][\p{L}\p{N}\p{M}' .\-]*$/u, 'Caractères non autorisés dans la recherche');
+
+/** Un paramètre d'URL vide (?q=) est traité comme absent. */
+const emptyToUndefined = (value: unknown) =>
+  typeof value === 'string' && value.trim() === '' ? undefined : value;
+
+/**
+ * Paramètres de l'annuaire. Tous optionnels et combinables (ET).
+ * Les valeurs de l'URL sont des chaînes : isMentor est converti en booléen,
+ * limit en nombre (les valeurs inattendues sont rejetées, pas interprétées).
+ */
+export const searchUsersQuerySchema = z.strictObject({
+  limit: z.preprocess(emptyToUndefined, paginationQuerySchema.shape.limit),
+  cursor: z.preprocess(emptyToUndefined, paginationQuerySchema.shape.cursor),
+  q: z.preprocess(emptyToUndefined, searchTextSchema.optional()),
+  skill: z.preprocess(emptyToUndefined, searchTextSchema.optional()),
+  filiereId: z.preprocess(
+    emptyToUndefined,
+    z.string().trim().min(1).max(50).regex(/^[A-Za-z0-9_-]+$/, 'Identifiant invalide').optional(),
+  ),
+  level: z.preprocess(emptyToUndefined, levelSchema.optional()),
+  isMentor: z.preprocess(
+    emptyToUndefined,
+    z
+      .enum(['true', 'false'])
+      .transform((value) => value === 'true')
+      .optional(),
+  ),
+});
+
+export type SearchUsersQuery = z.infer<typeof searchUsersQuerySchema>;

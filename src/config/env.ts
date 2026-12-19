@@ -46,6 +46,13 @@ const envSchema = z
     SMTP_PORT: z.coerce.number().int().positive().default(587),
     SMTP_USER: z.string().optional(),
     SMTP_PASS: z.string().optional(),
+
+    // --- Stockage des images (Cloudinary) : photos de profil, pièces jointes ---
+    // Les trois variables vont ensemble. Facultatives en développement (l'envoi
+    // de fichiers est alors indisponible), obligatoires en production.
+    CLOUDINARY_CLOUD_NAME: z.string().optional(),
+    CLOUDINARY_API_KEY: z.string().optional(),
+    CLOUDINARY_API_SECRET: z.string().optional(),
   })
   .superRefine((e, ctx) => {
     // Les deux secrets JWT doivent être différents
@@ -78,6 +85,27 @@ const envSchema = z
         }
       }
     }
+
+    // Cloudinary : les trois variables ensemble, et obligatoires en production
+    const cloudinaryKeys = [
+      'CLOUDINARY_CLOUD_NAME',
+      'CLOUDINARY_API_KEY',
+      'CLOUDINARY_API_SECRET',
+    ] as const;
+    const providedCount = cloudinaryKeys.filter((key) => e[key]).length;
+    const mustBeComplete = providedCount > 0 || e.NODE_ENV === 'production';
+
+    if (mustBeComplete && providedCount < cloudinaryKeys.length) {
+      for (const key of cloudinaryKeys) {
+        if (!e[key]) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [key],
+            message: `${key} est requise (les trois variables Cloudinary vont ensemble)`,
+          });
+        }
+      }
+    }
   });
 
 const parsed = envSchema.safeParse(process.env);
@@ -91,3 +119,8 @@ if (!parsed.success) {
 
 export const env = parsed.data;
 export const isProd = env.NODE_ENV === 'production';
+
+/** Vrai si Cloudinary est configuré (sinon, les routes d'envoi de fichiers sont indisponibles). */
+export const isCloudinaryConfigured = Boolean(
+  env.CLOUDINARY_CLOUD_NAME && env.CLOUDINARY_API_KEY && env.CLOUDINARY_API_SECRET,
+);

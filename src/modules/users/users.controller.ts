@@ -5,8 +5,21 @@
 // =============================================================================
 import type { RequestHandler } from 'express';
 import { getAuthUser } from '../../middlewares/authorize.js';
-import type { SetMySubjectsInput, UpdateMyProfileInput, UserIdParams } from './users.schemas.js';
-import { getMyProfile, getUserProfile, setMySubjects, updateMyProfile } from './users.service.js';
+import { AppError } from '../../utils/AppError.js';
+import { removeMyAvatar, setMyAvatar } from './avatar.service.js';
+import type {
+  SearchUsersQuery,
+  SetMySubjectsInput,
+  UpdateMyProfileInput,
+  UserIdParams,
+} from './users.schemas.js';
+import {
+  getMyProfile,
+  getUserProfile,
+  searchUsers,
+  setMySubjects,
+  updateMyProfile,
+} from './users.service.js';
 /**
  * GET /api/users/me : profil de l'utilisateur connecté.
  * Appelée par le frontend au chargement pour savoir si l'étudiant est connecté
@@ -56,6 +69,49 @@ export const getUserHandler: RequestHandler = async (req, res) => {
   const viewer = getAuthUser(req);
   const { id } = req.params as UserIdParams;
   const user = await getUserProfile(viewer, id);
+
+  res.set('Cache-Control', 'no-store');
+  res.json({ success: true, data: { user } });
+};
+
+
+/**
+ * GET /api/users : annuaire et recherche multicritères.
+ * Filtres combinables : filiereId, level, isMentor, skill, q (voir users.schemas.ts).
+ * Réponse : { users: [...], nextCursor } ; nextCursor est null à la dernière page.
+ */
+export const searchUsersHandler: RequestHandler = async (req, res) => {
+  const viewer = getAuthUser(req);
+  // req.query a été validé et converti par "validate" : limit est un nombre, isMentor un booléen
+  const { users, nextCursor } = await searchUsers(viewer, req.query as unknown as SearchUsersQuery);
+
+  // Contient l'état « je le suis » propre au visiteur : aucun cache partagé
+  res.set('Cache-Control', 'no-store');
+  res.json({ success: true, data: { users, nextCursor } });
+};
+
+
+/**
+ * PUT /api/users/me/avatar : envoie ou remplace la photo de profil.
+ * Le fichier (champ "avatar") a déjà été reçu et contrôlé par le middleware d'envoi :
+ * type, taille et contenu réel de l'image.
+ */
+export const setMyAvatarHandler: RequestHandler = async (req, res) => {
+  const { userId } = getAuthUser(req);
+
+  // Garde-fou : le middleware d'envoi garantit déjà la présence du fichier
+  if (!req.file) throw AppError.badRequest('Aucun fichier reçu', 'FILE_REQUIRED');
+
+  const user = await setMyAvatar(userId, req.file.buffer);
+
+  res.set('Cache-Control', 'no-store');
+  res.json({ success: true, data: { user } });
+};
+
+/** DELETE /api/users/me/avatar : supprime la photo de profil (idempotent). */
+export const removeMyAvatarHandler: RequestHandler = async (req, res) => {
+  const { userId } = getAuthUser(req);
+  const user = await removeMyAvatar(userId);
 
   res.set('Cache-Control', 'no-store');
   res.json({ success: true, data: { user } });

@@ -102,7 +102,7 @@ async function assertVisibleTarget(viewer: Viewer, targetId: string): Promise<vo
 }
 
 /** Ajoute à chaque membre : "je le suis déjà" et "c'est moi" (une seule requête pour la page). */
-async function withViewerState<T extends { id: string }>(viewer: Viewer, members: T[]) {
+export async function withViewerState<T extends { id: string }>(viewer: Viewer, members: T[]) {
   const ids = members.map((member) => member.id);
   const followed =
     ids.length > 0

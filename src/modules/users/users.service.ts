@@ -6,7 +6,10 @@
 // =============================================================================
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../utils/AppError.js';
-import type { SetMySubjectsInput, UpdateMyProfileInput } from './users.schemas.js';
+import type { Prisma } from '../../generated/prisma/client.js';
+import { buildPage, decodeCursor } from '../../utils/pagination.js';
+import { withViewerState } from '../follows/follows.service.js';
+import type { SearchUsersQuery, SetMySubjectsInput, UpdateMyProfileInput } from './users.schemas.js';
 // --- Profil complet de l'utilisateur connecté ("moi") --------------------------
 
 /**
@@ -272,4 +275,99 @@ export async function getUserProfile(
     isMe,
     isFollowing: follow !== null,
   };
+
+}
+
+
+
+// --- Annuaire : recherche multicritères ---------------------------------------------
+
+/** Carte affichée dans l'annuaire : profil réduit, sans e-mail ni rôle. */
+const searchCardSelect = {
+  id: true,
+  firstName: true,
+  lastName: true,
+  avatarUrl: true,
+  level: true,
+  isMentor: true,
+  createdAt: true,
+  filiere: { select: { id: true, name: true, code: true } },
+  // Jusqu'à 5 matières maîtrisées, pour repérer d'un coup d'œil ce que l'étudiant peut apporter
+  subjects: {
+    where: { kind: 'STRONG' },
+    orderBy: { subject: { name: 'asc' } },
+    take: 5,
+    select: { subject: { select: { id: true, name: true } } },
+  },
+} as const;
+
+/**
+ * Recherche d'étudiants. Tous les filtres sont optionnels et combinables (ET).
+ * - visibilité : même établissement, comptes ACTIFS de rôle étudiant, hors soi-même
+ * - skill : matières MAÎTRISÉES uniquement (trouver quelqu'un qui peut aider)
+ * - q     : prénom, nom ou matière (maîtrisée ou recherchée), mot par mot
+ * Les textes ont déjà été restreints par le schéma de validation (pas de caractères joker).
+ */
+export async function searchUsers(
+  viewer: { userId: string; institutionId: string },
+  query: SearchUsersQuery,
+) {
+  const and: Prisma.UserWhereInput[] = [];
+
+  if (query.filiereId) and.push({ filiereId: query.filiereId });
+  if (query.level) and.push({ level: query.level });
+  if (query.isMentor !== undefined) and.push({ isMentor: query.isMentor });
+
+  if (query.skill) {
+    and.push({
+      subjects: {
+        some: { kind: 'STRONG', subject: { nameKey: { contains: toSubjectKey(query.skill) } } },
+      },
+    });
+  }
+
+  // Chaque mot du texte libre doit être trouvé dans le prénom, le nom ou une matière
+  const words = query.q ? query.q.split(/\s+/).filter(Boolean).slice(0, 5) : [];
+  for (const word of words) {
+    and.push({
+      OR: [
+        { firstName: { contains: word, mode: 'insensitive' } },
+        { lastName: { contains: word, mode: 'insensitive' } },
+        { subjects: { some: { subject: { nameKey: { contains: toSubjectKey(word) } } } } },
+      ],
+    });
+  }
+
+  // Pagination par curseur : (date, identifiant) strictement inférieurs au dernier élément reçu
+  const after = query.cursor ? decodeCursor(query.cursor) : undefined;
+  if (after) {
+    and.push({
+      OR: [
+        { createdAt: { lt: after.createdAt } },
+        { createdAt: after.createdAt, id: { lt: after.id } },
+      ],
+    });
+  }
+
+  const rows = await prisma.user.findMany({
+    where: {
+      institutionId: viewer.institutionId,
+      status: 'ACTIVE',
+      role: 'STUDENT',
+      id: { not: viewer.userId }, // on ne se voit pas soi-même dans l'annuaire
+      AND: and,
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: query.limit + 1, // une ligne de plus pour savoir s'il existe une page suivante
+    select: searchCardSelect,
+  });
+
+  const page = buildPage(rows, query.limit, (row) => ({ createdAt: row.createdAt, id: row.id }));
+
+  const cards = page.items.map(({ createdAt, subjects, ...rest }) => ({
+    ...rest,
+    strongSubjects: subjects.map((s) => s.subject),
+  }));
+
+  return { users: await withViewerState(viewer, cards), nextCursor: page.nextCursor };
 }

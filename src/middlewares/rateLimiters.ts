@@ -131,3 +131,35 @@ export const followLimiter = createLimiter(
   },
   'Trop d\'abonnements en peu de temps, réessayez dans quelques minutes',
 );
+
+
+/**
+ * Annuaire / recherche d'étudiants : comptée par UTILISATEUR connecté.
+ * C'est la requête la plus coûteuse de l'API (recherche par texte). La limite est
+ * large car une recherche instantanée envoie une requête à chaque pause de frappe.
+ * À placer APRÈS "authenticate".
+ */
+export const searchLimiter = createLimiter(
+  {
+    windowMs: FIFTEEN_MINUTES,
+    limit: 200,
+    keyGenerator: (req) => req.user?.userId ?? ipOf(req),
+  },
+  'Trop de recherches en peu de temps, réessayez dans quelques minutes',
+);
+
+
+/**
+ * Envoi de la photo de profil : comptée par UTILISATEUR connecté, 10 par heure.
+ * Chaque envoi consomme du quota chez Cloudinary. À placer APRÈS "authenticate" et
+ * AVANT la réception du fichier : une requête refusée ne lit pas le fichier en mémoire.
+ * Les publications (pièces jointes) auront leur propre limiteur, plus large.
+ */
+export const avatarLimiter = createLimiter(
+  {
+    windowMs: ONE_HOUR,
+    limit: 10,
+    keyGenerator: (req) => req.user?.userId ?? ipOf(req),
+  },
+  'Trop de changements de photo de profil, réessayez dans une heure',
+);
