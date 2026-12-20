@@ -163,3 +163,32 @@ export const avatarLimiter = createLimiter(
   },
   'Trop de changements de photo de profil, réessayez dans une heure',
 );
+
+
+// --- Publications ----------------------------------------------------------------------
+
+/**
+ * Création de publications : 10 par heure et par UTILISATEUR connecté.
+ * Empêche de noyer le fil d'actualité. À placer APRÈS "authenticate".
+ */
+export const postCreateLimiter = createLimiter(
+  {
+    windowMs: ONE_HOUR,
+    limit: 10,
+    keyGenerator: (req) => req.user?.userId ?? ipOf(req),
+  },
+  'Trop de publications en peu de temps, réessayez dans une heure',
+);
+
+/**
+ * Modification et suppression de publications : 60 par 15 minutes et par utilisateur.
+ * À placer APRÈS "authenticate".
+ */
+export const postWriteLimiter = createLimiter(
+  {
+    windowMs: FIFTEEN_MINUTES,
+    limit: 60,
+    keyGenerator: (req) => req.user?.userId ?? ipOf(req),
+  },
+  'Trop de modifications de publications, réessayez dans quelques minutes',
+);

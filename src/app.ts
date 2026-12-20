@@ -17,6 +17,7 @@ import { errorHandler, notFoundHandler } from './middlewares/errorHandler.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { filieresRouter } from './modules/filieres/filieres.routes.js';
 import { usersRouter } from './modules/users/users.routes.js';
+import { postsRouter } from './modules/posts/posts.routes.js';
 
 export const app = express();
 
@@ -79,6 +80,7 @@ app.get('/api/health', (_req, res) => {
 app.use('/api/auth', authRouter);
 app.use('/api/filieres', filieresRouter);
 app.use('/api/users', usersRouter);
+app.use('/api/posts', postsRouter);
 
 // Les autres modules (users, posts, groups...) seront montés ici
 
